@@ -133,6 +133,13 @@
           "type": "number",
           "description": "Optional maximum redemptions allowed (0 means unlimited)."
         },
+        "lastRedeemedOrder": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "pattern": "^(TRC-[A-Z0-9\\-]+)?$",
+          "description": "Most recent order number that atomically redeemed this coupon."
+        },
         "createdBy": {
           "type": "string",
           "minLength": 1,

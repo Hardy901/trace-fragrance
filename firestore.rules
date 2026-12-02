@@ -161,6 +161,7 @@ service cloud.firestore {
           'active',
           'usageCount',
           'maxUses',
+          'lastRedeemedOrder',
           'createdBy',
           'createdAt',
           'updatedAt'
@@ -189,6 +190,9 @@ service cloud.firestore {
         && data.maxUses is number
         && data.maxUses >= 0
         && data.maxUses <= 1000000
+        && (!('lastRedeemedOrder' in data)
+            || (data.lastRedeemedOrder is string
+                && (data.lastRedeemedOrder == '' || isValidOrderNumber(data.lastRedeemedOrder))))
         && data.createdBy is string
         && data.createdBy.size() >= 1
         && data.createdBy.size() <= 160
@@ -528,7 +532,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTION 2: /coupons/{couponId} (Active Public Read, Admin Full Control)
+    // COLLECTION 2: /coupons/{couponId} (Active Public Read, Admin Full Control, Atomic Order Redemption)
     // =========================================================================
     match /coupons/{couponId} {
       allow get: if isValidCouponCode(couponId)
@@ -542,26 +546,48 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().usageCount == 0
         && isAdmin();
-      allow update: if isVerifiedUser()
-        && isValidCouponCode(couponId)
+      allow update: if isValidCouponCode(couponId)
         && isValidCoupon(incoming(), couponId)
         && incoming().code == existing().code
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'description',
-          'discountType',
-          'discountValue',
-          'applyPerItem',
-          'minOrderAmount',
-          'maxDiscount',
-          'active',
-          'usageCount',
-          'maxUses',
-          'updatedAt'
-        ])
-        && isAdmin();
+        && ((isVerifiedUser()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'description',
+                'discountType',
+                'discountValue',
+                'applyPerItem',
+                'minOrderAmount',
+                'maxDiscount',
+                'active',
+                'usageCount',
+                'maxUses',
+                'lastRedeemedOrder',
+                'updatedAt'
+              ])
+              && isAdmin())
+            || (existing().active == true
+              && (existing().maxUses == 0 || existing().usageCount < existing().maxUses)
+              && incoming().description == existing().description
+              && incoming().discountType == existing().discountType
+              && incoming().discountValue == existing().discountValue
+              && incoming().applyPerItem == existing().applyPerItem
+              && incoming().minOrderAmount == existing().minOrderAmount
+              && incoming().maxDiscount == existing().maxDiscount
+              && incoming().active == existing().active
+              && incoming().maxUses == existing().maxUses
+              && incoming().usageCount == existing().usageCount + 1
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'usageCount',
+                'lastRedeemedOrder',
+                'updatedAt'
+              ])
+              && 'lastRedeemedOrder' in incoming()
+              && isValidOrderNumber(incoming().lastRedeemedOrder)
+              && !exists(/databases/$(database)/documents/orders/$(incoming().lastRedeemedOrder))
+              && existsAfter(/databases/$(database)/documents/orders/$(incoming().lastRedeemedOrder))
+              && getAfter(/databases/$(database)/documents/orders/$(incoming().lastRedeemedOrder)).data.couponCode == couponId));
       allow delete: if isVerifiedUser()
         && isValidCouponCode(couponId)
         && isAdmin();

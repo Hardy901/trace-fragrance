@@ -13,6 +13,8 @@ import { useStoreConfig } from '../../context/StoreConfigContext';
 import { createAdminManualOrder } from '../../services/firestoreService';
 import {
   formatINR,
+  isCouponFulfilled,
+  normalizeCouponCode,
   type FulfillmentStatus,
   type OrderItemSnapshot,
   type PaymentStatus,
@@ -637,6 +639,27 @@ export const AddOrderModal: React.FC<AddOrderModalProps> = ({
                         <option key={c.code} value={c.code} />
                       ))}
                     </datalist>
+                    {(() => {
+                      const matched = coupons.find(
+                        c => c.code === normalizeCouponCode(couponCode)
+                      );
+                      if (!matched) return null;
+                      if (isCouponFulfilled(matched)) {
+                        return (
+                          <p className="mt-1 text-[10px] font-mono text-[#B91C1C]">
+                            Limit reached ({matched.usageCount}/{matched.maxUses}) · Fulfilled
+                          </p>
+                        );
+                      }
+                      if (matched.maxUses > 0) {
+                        return (
+                          <p className="mt-1 text-[10px] font-mono text-[#242321]/60">
+                            Uses: {matched.usageCount}/{matched.maxUses}
+                          </p>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
 
                   <div>

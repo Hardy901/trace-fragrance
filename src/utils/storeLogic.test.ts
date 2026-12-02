@@ -10,9 +10,12 @@ import {
   calculateCartTotals,
   calculateCouponDiscount,
   computeDiscountedPrice,
+  countCouponUsageFromOrders,
   deriveOrderTrackingKey,
   extractFirstName,
   formatINR,
+  isCouponFulfilled,
+  isCouponRedeemable,
   normalizeCouponCode,
   normalizeOrderNumber,
   ordersToCsv,
@@ -365,4 +368,60 @@ test('buildWhatsAppUpiOrderUrl encodes TRACE WhatsApp UPI number, items, discoun
   assert.equal(WHATSAPP_UPI_PHONE_E164, '919315671544');
   assert.ok(decodeURIComponent(url.split('?text=')[1]).includes('Total Payable via UPI: ₹1,398'));
 });
+
+test('countCouponUsageFromOrders increments on active orders, ignores cancelled orders, and decrements when deleted', () => {
+  const baseOrder: OrderRecord = {
+    orderNumber: 'TRC-200001-AAA',
+    customerName: 'Aarav Sharma',
+    customerEmail: 'aarav@example.com',
+    customerPhone: '+91 98765 43210',
+    shippingAddress: 'Indiranagar',
+    city: 'Bengaluru',
+    pincode: '560038',
+    items: [],
+    subtotal: 799,
+    discount: 100,
+    couponCode: 'TRACE2026',
+    shippingFee: 99,
+    codFee: 0,
+    totalPrice: 798,
+    paymentType: 'cod',
+    paymentMethod: 'cod',
+    paymentStatus: 'pending_cod',
+    paymentReference: '',
+    fulfillmentStatus: 'placed',
+    trackingNumber: '',
+    adminNotes: '',
+    updatedBy: '',
+  };
+
+  const orders: OrderRecord[] = [
+    baseOrder,
+    { ...baseOrder, orderNumber: 'TRC-200002-BBB', fulfillmentStatus: 'delivered' },
+    { ...baseOrder, orderNumber: 'TRC-200003-CCC', fulfillmentStatus: 'cancelled' },
+    { ...baseOrder, orderNumber: 'TRC-200004-DDD', couponCode: 'VIP15' },
+    { ...baseOrder, orderNumber: 'TRC-200005-EEE', couponCode: '' },
+  ];
+
+  const counts = countCouponUsageFromOrders(orders);
+  assert.equal(counts.TRACE2026, 2);
+  assert.equal(counts.VIP15, 1);
+
+  // Deleting an order decrements usage count immediately
+  const afterDelete = countCouponUsageFromOrders(orders.filter(o => o.orderNumber !== 'TRC-200001-AAA'));
+  assert.equal(afterDelete.TRACE2026, 1);
+});
+
+test('isCouponFulfilled and isCouponRedeemable transition cleanly at maxUses=100 boundary', () => {
+  assert.equal(isCouponFulfilled({ usageCount: 99, maxUses: 100 }), false);
+  assert.equal(isCouponRedeemable({ active: true, usageCount: 99, maxUses: 100 }), true);
+
+  assert.equal(isCouponFulfilled({ usageCount: 100, maxUses: 100 }), true);
+  assert.equal(isCouponRedeemable({ active: true, usageCount: 100, maxUses: 100 }), false);
+
+  assert.equal(isCouponFulfilled({ usageCount: 250, maxUses: 0 }), false);
+  assert.equal(isCouponRedeemable({ active: true, usageCount: 250, maxUses: 0 }), true);
+  assert.equal(isCouponRedeemable({ active: false, usageCount: 10, maxUses: 100 }), false);
+});
+
 

@@ -90,3 +90,25 @@ test('Admin manual order creation enforces verified admin email attribution and 
     /isVerifiedUser\(\)\s*&& incoming\(\)\.updatedAt == request\.time\s*&& isAdmin\(\)/
   );
 });
+
+test('Coupon usageCount customer increment enforces maxUses limit, +1 step, and atomic brand-new order linkage', () => {
+  const couponsBlock = rulesContent.slice(
+    rulesContent.indexOf('match /coupons/{couponId}'),
+    rulesContent.indexOf('match /orders/{orderId}')
+  );
+  assert.match(couponsBlock, /existing\(\)\.maxUses == 0 \|\| existing\(\)\.usageCount < existing\(\)\.maxUses/);
+  assert.match(couponsBlock, /incoming\(\)\.usageCount == existing\(\)\.usageCount \+ 1/);
+  assert.match(
+    couponsBlock,
+    /!exists\(\/databases\/\$\(database\)\/documents\/orders\/\$\(incoming\(\)\.lastRedeemedOrder\)\)/
+  );
+  assert.match(
+    couponsBlock,
+    /existsAfter\(\/databases\/\$\(database\)\/documents\/orders\/\$\(incoming\(\)\.lastRedeemedOrder\)\)/
+  );
+  assert.match(
+    couponsBlock,
+    /getAfter\(\/databases\/\$\(database\)\/documents\/orders\/\$\(incoming\(\)\.lastRedeemedOrder\)\)\.data\.couponCode == couponId/
+  );
+});
+

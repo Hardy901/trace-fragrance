@@ -2,6 +2,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  increment,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -9,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  countCouponUsageFromOrders,
   DEFAULT_COUPONS,
   DEFAULT_STORE_PRICING,
   deriveOrderTrackingKey,
@@ -182,12 +184,46 @@ export async function createCustomerOrder(params: {
 
   const path = `orders/${params.orderNumber}`;
   try {
+    let shouldIncrementCoupon = false;
+    if (normalizedCoupon) {
+      const couponSnap = await getDoc(doc(db, 'coupons', normalizedCoupon));
+      if (couponSnap.exists()) {
+        const couponData = couponSnap.data() as Partial<CouponRecord>;
+        if (couponData.active === false) {
+          throw new Error(
+            `Coupon "${normalizedCoupon}" is currently paused. Remove it to place your order.`
+          );
+        }
+        const maxUses = Math.max(0, Math.round(Number(couponData.maxUses) || 0));
+        const currentUses = Math.max(0, Math.round(Number(couponData.usageCount) || 0));
+        if (maxUses > 0 && currentUses >= maxUses) {
+          throw new Error(
+            `Coupon "${normalizedCoupon}" has reached its redemption limit (${maxUses}/${maxUses}). Remove it to continue.`
+          );
+        }
+        shouldIncrementCoupon = true;
+      }
+    }
+
     const batch = writeBatch(db);
     batch.set(doc(db, 'orders', params.orderNumber), orderPayload);
     batch.set(doc(db, 'order_tracking', trackingKey), trackingPayload);
+    if (shouldIncrementCoupon) {
+      batch.update(doc(db, 'coupons', normalizedCoupon), {
+        usageCount: increment(1),
+        lastRedeemedOrder: params.orderNumber,
+        updatedAt: serverTimestamp(),
+      });
+    }
     await batch.commit();
     return { orderNumber: params.orderNumber, trackingKey };
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('redemption limit') || error.message.includes('currently paused'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -338,9 +374,31 @@ export async function createAdminManualOrder(
       }
     }
 
+    let couponIncrementTarget: { code: string; nextUsage: number } | null = null;
+    if (normalizedCoupon && params.fulfillmentStatus !== 'cancelled') {
+      const couponSnap = await getDoc(doc(db, 'coupons', normalizedCoupon));
+      if (couponSnap.exists()) {
+        const currentUses = Math.max(
+          0,
+          Math.round(Number((couponSnap.data() as Partial<CouponRecord>).usageCount) || 0)
+        );
+        couponIncrementTarget = {
+          code: normalizedCoupon,
+          nextUsage: Math.min(1000000, currentUses + 1),
+        };
+      }
+    }
+
     const batch = writeBatch(db);
     batch.set(doc(db, 'orders', orderNumber), orderPayload);
     batch.set(doc(db, 'order_tracking', trackingKey), trackingPayload);
+    if (couponIncrementTarget) {
+      batch.update(doc(db, 'coupons', couponIncrementTarget.code), {
+        usageCount: couponIncrementTarget.nextUsage,
+        lastRedeemedOrder: orderNumber,
+        updatedAt: serverTimestamp(),
+      });
+    }
     await batch.commit();
   } catch (error) {
     if (error instanceof Error && error.message.includes('already exists')) {
@@ -530,6 +588,36 @@ export async function deleteCoupon(code: string): Promise<void> {
   }
 }
 
+export async function syncCouponUsageCounts(
+  coupons: CouponRecord[],
+  orders: OrderRecord[]
+): Promise<number> {
+  if (coupons.length === 0) return 0;
+  const liveCounts = countCouponUsageFromOrders(orders);
+  const drifted = coupons.filter(coupon => {
+    const expected = Math.min(1000000, Math.max(0, liveCounts[coupon.code] ?? 0));
+    return Math.round(Number(coupon.usageCount) || 0) !== expected;
+  });
+
+  if (drifted.length === 0) return 0;
+
+  try {
+    const batch = writeBatch(db);
+    for (const coupon of drifted) {
+      const expected = Math.min(1000000, Math.max(0, liveCounts[coupon.code] ?? 0));
+      batch.update(doc(db, 'coupons', coupon.code), {
+        usageCount: expected,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return drifted.length;
+  } catch (error) {
+    console.warn('Coupon usage sync skipped:', error);
+    return 0;
+  }
+}
+
 async function resolveExistingTrackingKey(order: OrderRecord): Promise<string | null> {
   const candidate =
     order.trackingKey && TRACKING_KEY_REGEX.test(order.trackingKey)
@@ -606,6 +694,31 @@ export async function updateOrderRecord(
       });
     }
 
+    // Keep coupon usageCount synchronized when an order is cancelled or restored from cancelled
+    const normalizedCoupon = normalizeCouponCode(order.couponCode || '');
+    const wasActiveOrder = order.fulfillmentStatus !== 'cancelled';
+    const isNowActiveOrder = updates.fulfillmentStatus !== 'cancelled';
+    const couponDelta =
+      normalizedCoupon && wasActiveOrder !== isNowActiveOrder
+        ? isNowActiveOrder
+          ? 1
+          : -1
+        : 0;
+
+    if (couponDelta !== 0) {
+      const couponSnap = await getDoc(doc(db, 'coupons', normalizedCoupon));
+      if (couponSnap.exists()) {
+        const currentUses = Math.max(
+          0,
+          Math.round(Number((couponSnap.data() as Partial<CouponRecord>).usageCount) || 0)
+        );
+        batch.update(doc(db, 'coupons', normalizedCoupon), {
+          usageCount: Math.max(0, Math.min(1000000, currentUses + couponDelta)),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     await batch.commit();
     await logAdminAudit(
       'order_updated',
@@ -621,10 +734,33 @@ export async function deleteOrderRecord(order: OrderRecord): Promise<void> {
   const path = `orders/${order.orderNumber}`;
   try {
     const existingTrackingKey = await resolveExistingTrackingKey(order);
+    const normalizedCoupon = normalizeCouponCode(order.couponCode || '');
+
+    let couponDecrementTarget: { code: string; nextUsage: number } | null = null;
+    if (normalizedCoupon && order.fulfillmentStatus !== 'cancelled') {
+      const couponSnap = await getDoc(doc(db, 'coupons', normalizedCoupon));
+      if (couponSnap.exists()) {
+        const currentUses = Math.max(
+          0,
+          Math.round(Number((couponSnap.data() as Partial<CouponRecord>).usageCount) || 0)
+        );
+        couponDecrementTarget = {
+          code: normalizedCoupon,
+          nextUsage: Math.max(0, currentUses - 1),
+        };
+      }
+    }
+
     const batch = writeBatch(db);
     batch.delete(doc(db, 'orders', order.orderNumber));
     if (existingTrackingKey) {
       batch.delete(doc(db, 'order_tracking', existingTrackingKey));
+    }
+    if (couponDecrementTarget) {
+      batch.update(doc(db, 'coupons', couponDecrementTarget.code), {
+        usageCount: couponDecrementTarget.nextUsage,
+        updatedAt: serverTimestamp(),
+      });
     }
     await batch.commit();
     await logAdminAudit(

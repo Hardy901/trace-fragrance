@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   limit,
@@ -21,17 +21,22 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../../firebase';
 import { useStoreConfig } from '../../context/StoreConfigContext';
-import { seedInitialStoreData } from '../../services/firestoreService';
+import {
+  seedInitialStoreData,
+  syncCouponUsageCounts,
+} from '../../services/firestoreService';
 import {
   fetchAdminVaultStatus,
   logoutAdminVault,
   type AdminVaultStatus,
 } from '../../services/adminPasscodeClient';
-import type {
-  AdminUserRecord,
-  AuditLogRecord,
-  CouponRecord,
-  OrderRecord,
+import {
+  countCouponUsageFromOrders,
+  isCouponFulfilled,
+  type AdminUserRecord,
+  type AuditLogRecord,
+  type CouponRecord,
+  type OrderRecord,
 } from '../../utils/storeLogic';
 import { TraceLogo } from '../brand/TraceLogo';
 import { AdminAuthGate } from './AdminAuthGate';
@@ -78,6 +83,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
 
   const [seeding, setSeeding] = useState(false);
   const [seedDone, setSeedDone] = useState(false);
+  const lastCouponSyncFingerprintRef = useRef<string>('');
 
   const vaultUnlocked = Boolean(vaultToken);
 
@@ -218,6 +224,53 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
     };
   }, [vaultUnlocked, authReady, isAdmin, user]);
 
+  // Automatically reconcile Firestore coupon usageCount with live non-cancelled orders
+  const liveCouponUsageMap = useMemo(() => countCouponUsageFromOrders(orders), [orders]);
+  const fulfilledCouponsCount = useMemo(
+    () =>
+      allCoupons.filter(coupon =>
+        isCouponFulfilled({
+          usageCount: liveCouponUsageMap[coupon.code] ?? coupon.usageCount,
+          maxUses: coupon.maxUses,
+        })
+      ).length,
+    [allCoupons, liveCouponUsageMap]
+  );
+
+  useEffect(() => {
+    if (!vaultUnlocked || !authReady || !isAdmin || !user) return;
+    if (ordersLoading || couponsLoading || allCoupons.length === 0) return;
+
+    const driftedPairs = allCoupons
+      .map(coupon => {
+        const expected = liveCouponUsageMap[coupon.code] ?? 0;
+        const stored = Math.round(Number(coupon.usageCount) || 0);
+        return stored !== expected ? `${coupon.code}:${stored}->${expected}` : null;
+      })
+      .filter(Boolean) as string[];
+
+    if (driftedPairs.length === 0) {
+      lastCouponSyncFingerprintRef.current = '';
+      return;
+    }
+
+    const fingerprint = driftedPairs.join('|');
+    if (lastCouponSyncFingerprintRef.current === fingerprint) return;
+    lastCouponSyncFingerprintRef.current = fingerprint;
+
+    void syncCouponUsageCounts(allCoupons, orders);
+  }, [
+    vaultUnlocked,
+    authReady,
+    isAdmin,
+    user,
+    ordersLoading,
+    couponsLoading,
+    allCoupons,
+    orders,
+    liveCouponUsageMap,
+  ]);
+
   // Hard two-layer security gate: render zero admin UI or data until Vault + Firebase Admin are both verified
   if (!vaultUnlocked || !authReady || !user || !isAdmin) {
     return (
@@ -256,7 +309,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
     }
   };
 
-  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode; count?: number }> = [
+  const navItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ReactNode;
+    count?: number;
+    alertDot?: boolean;
+  }> = [
     {
       id: 'orders',
       label: 'Orders Ledger',
@@ -273,6 +332,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
       label: 'Coupon Codes',
       icon: <TicketPercent className="w-4 h-4" />,
       count: allCoupons.length,
+      alertDot: fulfilledCouponsCount > 0,
     },
     {
       id: 'security',
@@ -328,6 +388,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
                 <span className="flex items-center gap-2.5">
                   {item.icon}
                   <span>{item.label}</span>
+                  {item.alertDot && (
+                    <span
+                      title="One or more coupons reached their redemption limit"
+                      className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"
+                    />
+                  )}
                 </span>
                 {item.count !== undefined && (
                   <span className="font-mono text-[11px] tabular-nums opacity-80">
@@ -400,6 +466,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
                     <span className="flex items-center gap-2.5">
                       {item.icon}
                       <span>{item.label}</span>
+                      {item.alertDot && (
+                        <span className="w-2 h-2 rounded-full bg-[#EF4444] shrink-0" />
+                      )}
                     </span>
                     {item.count !== undefined && (
                       <span className="font-mono text-[11px] tabular-nums">{item.count}</span>
@@ -528,6 +597,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ onBackToStore }) => 
           {activeTab === 'coupons' && (
             <CouponsManager
               coupons={allCoupons}
+              orders={orders}
               loading={couponsLoading}
               pricing={pricing}
               actorEmail={actorEmail}

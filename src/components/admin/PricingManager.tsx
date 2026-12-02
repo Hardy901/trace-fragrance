@@ -6,6 +6,7 @@ import {
   computeDiscountedPrice,
   DEFAULT_STORE_PRICING,
   formatINR,
+  isCouponFulfilled,
   type CouponRecord,
   type StorePricingConfig,
 } from '../../utils/storeLogic';
@@ -367,6 +368,7 @@ export const PricingManager: React.FC<PricingManagerProps> = ({
                   {activeCoupons.map(c => (
                     <option key={c.code} value={c.code}>
                       {c.code} — {c.discountType === 'percent' ? `${c.discountValue}% OFF` : `₹${c.discountValue} OFF`}
+                      {isCouponFulfilled(c) ? ` (Fulfilled ${c.usageCount}/${c.maxUses} · Disabled)` : ''}
                     </option>
                   ))}
                   {draft.featuredCouponCode &&

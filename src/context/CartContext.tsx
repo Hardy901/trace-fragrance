@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 import { useStoreConfig } from './StoreConfigContext';
 import {
   calculateCartTotals,
+  isCouponFulfilled,
   normalizeCouponCode,
   type CouponRecord,
   type PaymentType,
@@ -112,19 +113,29 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [couponCode]);
 
   // Resolve the currently applied coupon against live Firestore active coupons
-  const appliedCoupon = useMemo(() => {
+  const matchedActiveCoupon = useMemo(() => {
     if (!couponCode) return null;
     const normalized = normalizeCouponCode(couponCode);
     return activeCoupons.find(c => c.code.toUpperCase() === normalized && c.active) || null;
   }, [couponCode, activeCoupons]);
 
-  // If an admin disables or deletes a coupon while a shopper has it applied, notify and clear gracefully
+  const appliedCoupon = useMemo(() => {
+    if (!matchedActiveCoupon || isCouponFulfilled(matchedActiveCoupon)) return null;
+    return matchedActiveCoupon;
+  }, [matchedActiveCoupon]);
+
+  // If an admin disables, deletes, or a coupon hits its max redemption cap while applied, notify and clear gracefully
   useEffect(() => {
     if (couponCode && activeCoupons.length > 0 && !appliedCoupon) {
+      const exhausted = Boolean(matchedActiveCoupon && isCouponFulfilled(matchedActiveCoupon));
       setCouponCode(null);
-      setCouponError(`Coupon "${couponCode}" is no longer active.`);
+      setCouponError(
+        exhausted
+          ? `Coupon "${couponCode}" has reached its redemption limit and is now disabled.`
+          : `Coupon "${couponCode}" is no longer active.`
+      );
     }
-  }, [couponCode, activeCoupons, appliedCoupon]);
+  }, [couponCode, activeCoupons, appliedCoupon, matchedActiveCoupon]);
 
   const openCart = () => setIsOpen(true);
   const closeCart = () => setIsOpen(false);

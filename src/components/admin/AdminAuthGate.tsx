@@ -56,6 +56,7 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     signInWithGoogle,
     signInWithEmailPassword,
     sendAdminVerificationEmail,
+    verifyAdminEmailWithLink,
     refreshAdminAuthStatus,
     signOutAdmin,
   } = useStoreConfig();
@@ -75,6 +76,8 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   const [passwordInput, setPasswordInput] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [verificationSent, setVerificationSent] = useState(false);
+  const [verificationLinkInput, setVerificationLinkInput] = useState('');
+  const [verifyingLink, setVerifyingLink] = useState(false);
   const [refreshingVerification, setRefreshingVerification] = useState(false);
   const [copiedUid, setCopiedUid] = useState(false);
   const [copiedHost, setCopiedHost] = useState(false);
@@ -170,6 +173,20 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
       setVerificationSent(true);
     } catch {
       // Error surfaced via authError
+    }
+  };
+
+  const handleVerifyWithLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verificationLinkInput.trim()) return;
+    setVerifyingLink(true);
+    try {
+      await verifyAdminEmailWithLink(verificationLinkInput);
+      setVerificationLinkInput('');
+    } catch {
+      // Error surfaced via authError
+    } finally {
+      setVerifyingLink(false);
     }
   };
 
@@ -452,15 +469,49 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
 
               {verificationSent && (
                 <div className="p-3 bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#15803D]">
-                  Verification link sent to {user.email}. Click the link in your inbox, then tap &ldquo;Refresh Access&rdquo; below.
+                  Verification link sent to {user.email}. Copy the link from the email and paste it below to verify instantly.
                 </div>
               )}
 
               {authError && (
-                <div className="p-3 bg-[#FDF4F5] border border-[#713D43]/30 text-xs text-[#713D43]">
+                <div className="p-3 bg-[#FDF4F5] border border-[#713D43]/30 text-xs text-[#713D43] break-words">
                   {authError}
                 </div>
               )}
+
+              {/* Direct in-app verification (bypasses Firebase hosted page API key mismatch) */}
+              <form
+                onSubmit={handleVerifyWithLink}
+                className="p-3.5 bg-[#FAF8F4] border border-[#DED4C7] space-y-2.5 text-xs font-body"
+              >
+                <div>
+                  <label
+                    htmlFor="admin-verify-link"
+                    className="block text-[11px] font-mono uppercase tracking-wider text-[#242321] font-semibold mb-1"
+                  >
+                    Paste Verification Link Here
+                  </label>
+                  <p className="text-[11px] text-[#242321]/65 leading-relaxed mb-2">
+                    If the email link says &ldquo;expired or already used&rdquo;, right-click the link in your email (or copy the address bar from that tab) and paste it here to verify directly.
+                  </p>
+                  <input
+                    id="admin-verify-link"
+                    type="text"
+                    value={verificationLinkInput}
+                    onChange={e => setVerificationLinkInput(e.target.value)}
+                    placeholder="https://...firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=..."
+                    className="w-full px-3 py-2 bg-white border border-[#DED4C7] font-mono text-[11px] text-[#242321] focus:outline-none focus:border-[#242321]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={verifyingLink || !verificationLinkInput.trim()}
+                  className="w-full py-2.5 px-4 bg-[#713D43] text-[#FAF8F4] text-xs font-body font-semibold tracking-wider uppercase hover:bg-[#242321] transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{verifyingLink ? 'Verifying Link...' : 'Verify Email & Enter Console'}</span>
+                </button>
+              </form>
 
               <div className="flex flex-col gap-2.5">
                 <button

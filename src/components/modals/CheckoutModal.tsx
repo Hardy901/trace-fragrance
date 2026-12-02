@@ -71,6 +71,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     totalPrice: number;
     paymentType: PaymentType;
     paymentMethod: PaymentMethod;
+    whatsAppUrl?: string;
+    whatsAppMessage?: string;
+    shippingSummary?: string;
+    customerName?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -140,14 +144,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }));
   };
 
-  const handleCopyWhatsAppMessage = async () => {
+  const handleCopyWhatsAppMessage = async (textOverride?: string) => {
     try {
-      await navigator.clipboard.writeText(whatsAppMessage);
+      await navigator.clipboard.writeText(textOverride ?? whatsAppMessage);
       setCopiedMessage(true);
       setTimeout(() => setCopiedMessage(false), 2200);
     } catch {
       // Fallback ignored if clipboard blocked in iframe
     }
+  };
+
+  const handleWhatsAppUpiLaunch = () => {
+    if (items.length === 0) return;
+    const addressParts = [
+      formData.address.trim(),
+      formData.city.trim(),
+      formData.pincode.trim() ? `— ${formData.pincode.trim()}` : '',
+    ].filter(Boolean);
+
+    setConfirmedOrder({
+      orderNumber: '',
+      totalPrice: totals.totalPrice,
+      paymentType: 'prepaid',
+      paymentMethod: 'upi',
+      whatsAppUrl,
+      whatsAppMessage,
+      shippingSummary: addressParts.length > 0 ? addressParts.join(', ').replace(', —', ' —') : '',
+      customerName: formData.name.trim(),
+    });
+    setStep('success');
+    clearCart();
+    removeCoupon();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -182,7 +209,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         })),
         subtotal: totals.subtotal,
         discount: totals.discount,
-        couponCode: couponCode || '',
+        couponCode: totals.discount > 0 && couponCode ? couponCode : '',
         shippingFee: totals.shippingFee,
         codFee: totals.codFee,
         totalPrice: totals.totalPrice,
@@ -204,6 +231,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         totalPrice: totals.totalPrice,
         paymentType: 'cod',
         paymentMethod: 'cod',
+        shippingSummary: `${formData.address}, ${formData.city} — ${formData.pincode}`,
+        customerName: formData.name.trim(),
       });
       setStep('success');
       clearCart();
@@ -478,6 +507,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           href={whatsAppUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={handleWhatsAppUpiLaunch}
                           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15803D] text-white text-[11px] font-semibold uppercase tracking-wider hover:bg-[#166534] transition-colors"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
@@ -487,7 +517,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                         <button
                           type="button"
-                          onClick={handleCopyWhatsAppMessage}
+                          onClick={() => handleCopyWhatsAppMessage()}
                           className="inline-flex items-center gap-1.5 px-3 py-2.5 bg-white border border-[#BBF7D0] text-[11px] font-medium text-[#166534] hover:bg-[#DCFCE7] transition-colors cursor-pointer"
                         >
                           {copiedMessage ? (
@@ -597,6 +627,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         href={whatsAppUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={handleWhatsAppUpiLaunch}
                         className="w-full py-4 px-4 bg-[#15803D] text-[#FAF8F4] font-body text-xs tracking-[0.18em] uppercase hover:bg-[#166534] transition-colors flex items-center justify-center gap-2 text-center"
                       >
                         <MessageCircle className="w-4 h-4 shrink-0" />
@@ -638,54 +669,86 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 Order Confirmed
               </span>
               <h3 className="font-editorial text-3xl md:text-4xl text-[#242321]">
-                Thank you, {formData.name}
+                Thank you{confirmedOrder?.customerName ? `, ${confirmedOrder.customerName}` : ''}
               </h3>
               <p className="text-sm text-[#242321]/80 font-body max-w-md mx-auto">
-                Your TRACE fragrance order has been recorded in our live fulfillment ledger.
+                {confirmedOrder?.paymentType === 'prepaid'
+                  ? `Your WhatsApp UPI order prompt has been opened for ${WHATSAPP_UPI_DISPLAY_PHONE}. Send the pre-filled message in WhatsApp to complete your UPI payment.`
+                  : 'Your TRACE fragrance order has been recorded in our live fulfillment ledger.'}
               </p>
             </div>
 
             <div className="max-w-md mx-auto bg-[#F3EFE8] border border-[#DED4C7] p-5 text-left text-xs font-body space-y-2.5">
-              <div className="flex justify-between">
-                <span className="text-[#242321]/70">Reference Number</span>
-                <span className="font-mono font-bold text-[#713D43]">
-                  {confirmedOrder?.orderNumber}
+              {confirmedOrder?.paymentType === 'prepaid' ? (
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#242321]/70">WhatsApp Concierge</span>
+                  <span className="font-mono font-bold text-[#15803D]">
+                    {WHATSAPP_UPI_DISPLAY_PHONE}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#242321]/70">Reference Number</span>
+                  <span className="font-mono font-bold text-[#713D43]">
+                    {confirmedOrder?.orderNumber}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-4">
+                <span className="text-[#242321]/70">Payment Mode</span>
+                <span className="font-mono text-[#242321]">
+                  {confirmedOrder?.paymentType === 'prepaid'
+                    ? 'UPI via WhatsApp'
+                    : 'Cash on Delivery (COD)'}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-[#242321]/70">Payment Mode</span>
-                <span className="font-mono text-[#242321]">Cash on Delivery (COD)</span>
-              </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
                 <span className="text-[#242321]/70">Total Amount</span>
                 <span className="font-mono font-semibold text-[#242321]">
                   {formatINR(confirmedOrder?.totalPrice || 0)}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
                 <span className="text-[#242321]/70">Shipping Address</span>
                 <span className="font-mono text-right">
-                  {formData.address}, {formData.city} — {formData.pincode}
+                  {confirmedOrder?.shippingSummary || 'Shared in WhatsApp chat'}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
                 <span className="text-[#242321]/70">Estimated Dispatch</span>
-                <span className="font-mono text-[#242321]">24–48 Hours</span>
+                <span className="font-mono text-[#242321]">
+                  {confirmedOrder?.paymentType === 'prepaid'
+                    ? '24–48 Hours after UPI confirmation'
+                    : '24–48 Hours'}
+                </span>
               </div>
             </div>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-              {onOpenOrders && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleFinish();
-                    onOpenOrders();
-                  }}
-                  className="w-full sm:w-auto px-8 py-3.5 bg-[#713D43] text-[#FAF8F4] font-body text-xs tracking-[0.22em] uppercase hover:bg-[#242321] transition-colors cursor-pointer"
+              {confirmedOrder?.paymentType === 'prepaid' && confirmedOrder.whatsAppUrl ? (
+                <a
+                  href={confirmedOrder.whatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full sm:w-auto px-8 py-3.5 bg-[#15803D] text-[#FAF8F4] font-body text-xs tracking-[0.2em] uppercase hover:bg-[#166534] transition-colors inline-flex items-center justify-center gap-2"
                 >
-                  Track My Order Live
-                </button>
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>Want Prompt Again?</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+              ) : (
+                onOpenOrders && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleFinish();
+                      onOpenOrders();
+                    }}
+                    className="w-full sm:w-auto px-8 py-3.5 bg-[#713D43] text-[#FAF8F4] font-body text-xs tracking-[0.22em] uppercase hover:bg-[#242321] transition-colors cursor-pointer"
+                  >
+                    Track My Order Live
+                  </button>
+                )
               )}
               <button
                 type="button"

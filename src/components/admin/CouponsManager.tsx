@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -8,6 +8,7 @@ import {
   Edit3,
   X,
   Power,
+  Ban,
 } from 'lucide-react';
 import {
   createCoupon,
@@ -16,16 +17,21 @@ import {
   updateCoupon,
 } from '../../services/firestoreService';
 import {
+  countCouponUsageFromOrders,
   describeCouponSavings,
   formatINR,
+  isCouponFulfilled,
+  isCouponRedeemable,
   normalizeCouponCode,
   type CouponRecord,
   type DiscountType,
+  type OrderRecord,
   type StorePricingConfig,
 } from '../../utils/storeLogic';
 
 interface CouponsManagerProps {
   coupons: CouponRecord[];
+  orders: OrderRecord[];
   loading: boolean;
   pricing: StorePricingConfig;
   actorEmail: string;
@@ -57,6 +63,7 @@ const EMPTY_FORM: CouponFormState = {
 
 export const CouponsManager: React.FC<CouponsManagerProps> = ({
   coupons,
+  orders,
   loading,
   pricing,
   actorEmail,
@@ -68,6 +75,35 @@ export const CouponsManager: React.FC<CouponsManagerProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  const liveUsageMap = useMemo(() => countCouponUsageFromOrders(orders), [orders]);
+
+  const enrichedCoupons = useMemo(
+    () =>
+      coupons.map(coupon => {
+        const liveUses = liveUsageMap[coupon.code] ?? 0;
+        const effectiveUsageCount = Math.max(0, liveUses);
+        const fulfilled = isCouponFulfilled({
+          usageCount: effectiveUsageCount,
+          maxUses: coupon.maxUses,
+        });
+        const redeemable = isCouponRedeemable({
+          active: coupon.active,
+          usageCount: effectiveUsageCount,
+          maxUses: coupon.maxUses,
+        });
+        return {
+          coupon,
+          effectiveUsageCount,
+          fulfilled,
+          redeemable,
+        };
+      }),
+    [coupons, liveUsageMap]
+  );
+
+  const activeRedeemableCount = enrichedCoupons.filter(item => item.redeemable).length;
+  const fulfilledCount = enrichedCoupons.filter(item => item.fulfilled).length;
 
   const startEdit = (coupon: CouponRecord) => {
     setEditingCode(coupon.code);
@@ -404,11 +440,21 @@ export const CouponsManager: React.FC<CouponsManagerProps> = ({
 
       {/* Right: Active & Paused Coupons Registry */}
       <div className="lg:col-span-7 bg-white border border-[#DED4C7] overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#DED4C7] flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-[#DED4C7] flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-editorial text-2xl text-[#242321]">Live Coupon Registry</h2>
-            <p className="text-xs font-body text-[#242321]/60">
-              {coupons.filter(c => c.active).length} active · {coupons.length} total
+            <p className="text-xs font-body text-[#242321]/60 flex flex-wrap items-center gap-1.5">
+              <span>{activeRedeemableCount} active</span>
+              {fulfilledCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#B91C1C] font-semibold">
+                    {fulfilledCount} fulfilled / disabled
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>{coupons.length} total · synced live with orders</span>
             </p>
           </div>
         </div>
@@ -428,28 +474,50 @@ export const CouponsManager: React.FC<CouponsManagerProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-[#DED4C7]">
-            {coupons.map(coupon => {
+            {enrichedCoupons.map(({ coupon, effectiveUsageCount, fulfilled, redeemable }) => {
               const isFeatured =
                 pricing.featuredCouponCode.toUpperCase() === coupon.code.toUpperCase();
+              const usagePercent =
+                coupon.maxUses > 0
+                  ? Math.min(100, Math.round((effectiveUsageCount / coupon.maxUses) * 100))
+                  : 0;
               return (
-                <div key={coupon.code} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[#FAF8F4]/70 transition-colors">
-                  <div className="space-y-1 min-w-0">
+                <div
+                  key={coupon.code}
+                  className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+                    fulfilled
+                      ? 'border-l-4 border-l-[#DC2626] bg-[#FEF2F2]/45 hover:bg-[#FEF2F2]/65'
+                      : 'hover:bg-[#FAF8F4]/70'
+                  }`}
+                >
+                  <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-base font-bold text-[#242321] tracking-wider">
                         {coupon.code}
                       </span>
                       <span aria-hidden="true" className="text-[#B7A99A]">·</span>
-                      <span
-                        className={`text-xs font-medium ${
-                          coupon.active ? 'text-[#15803D]' : 'text-[#242321]/50'
-                        }`}
-                      >
-                        {coupon.active ? 'Active' : 'Paused'}
-                      </span>
+                      {fulfilled ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#FEF2F2] border border-[#FECACA] text-[11px] font-mono font-semibold uppercase tracking-wider text-[#B91C1C]">
+                          <Ban className="w-3 h-3 shrink-0 text-[#DC2626]" />
+                          <span>Fulfilled · Disabled</span>
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-xs font-medium ${
+                            coupon.active ? 'text-[#15803D]' : 'text-[#242321]/50'
+                          }`}
+                        >
+                          {coupon.active ? 'Active' : 'Paused'}
+                        </span>
+                      )}
                       {isFeatured && (
                         <>
                           <span aria-hidden="true" className="text-[#B7A99A]">·</span>
-                          <span className="text-xs font-semibold text-[#713D43]">
+                          <span
+                            className={`text-xs font-semibold ${
+                              fulfilled ? 'text-[#B91C1C]/80 line-through' : 'text-[#713D43]'
+                            }`}
+                          >
                             Featured on Storefront
                           </span>
                         </>
@@ -458,17 +526,51 @@ export const CouponsManager: React.FC<CouponsManagerProps> = ({
 
                     <p className="text-xs font-body text-[#242321]/80">{coupon.description}</p>
 
-                    <p className="text-[11px] font-mono text-[#242321]/60 tabular-nums">
-                      {describeCouponSavings(coupon)}
-                      {coupon.minOrderAmount > 0 ? ` · Min ${formatINR(coupon.minOrderAmount)}` : ''}
-                      {' · '}
-                      Uses: {coupon.usageCount}
-                      {coupon.maxUses > 0 ? ` / ${coupon.maxUses}` : ' (Unlimited)'}
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-mono text-[#242321]/65 tabular-nums flex flex-wrap items-center gap-x-1.5">
+                        <span>{describeCouponSavings(coupon)}</span>
+                        {coupon.minOrderAmount > 0 && (
+                          <span>· Min {formatINR(coupon.minOrderAmount)}</span>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className={fulfilled ? 'text-[#B91C1C] font-semibold' : ''}>
+                          Uses: {effectiveUsageCount}
+                          {coupon.maxUses > 0 ? ` / ${coupon.maxUses}` : ' (Unlimited)'}
+                        </span>
+                      </p>
+
+                      {coupon.maxUses > 0 && (
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <progress
+                            aria-label={`${coupon.code} usage progress`}
+                            value={Math.min(effectiveUsageCount, coupon.maxUses)}
+                            max={coupon.maxUses}
+                            className={`w-full max-w-[200px] h-1.5 appearance-none overflow-hidden [&::-webkit-progress-bar]:bg-[#EFEAE2] ${
+                              fulfilled
+                                ? '[&::-webkit-progress-value]:bg-[#DC2626] [&::-moz-progress-bar]:bg-[#DC2626]'
+                                : '[&::-webkit-progress-value]:bg-[#713D43] [&::-moz-progress-bar]:bg-[#713D43]'
+                            }`}
+                          />
+                          <span
+                            className={`text-[10px] font-mono tabular-nums ${
+                              fulfilled ? 'text-[#B91C1C] font-semibold' : 'text-[#242321]/55'
+                            }`}
+                          >
+                            {usagePercent}%
+                          </span>
+                        </div>
+                      )}
+
+                      {fulfilled && (
+                        <p className="text-[11px] font-body text-[#B91C1C]">
+                          Redemption cap reached ({effectiveUsageCount}/{coupon.maxUses}). Disabled automatically on storefront — raise Max Uses or delete/cancel orders to reopen.
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {!isFeatured && coupon.active && (
+                    {!isFeatured && redeemable && (
                       <button
                         type="button"
                         onClick={() => handleSetFeatured(coupon.code)}

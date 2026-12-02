@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  applyActionCode,
   onAuthStateChanged,
   sendEmailVerification,
   signInWithEmailAndPassword,
@@ -34,6 +35,7 @@ import {
   DEFAULT_COUPONS,
   DEFAULT_STORE_PRICING,
   formatINR,
+  isCouponRedeemable,
   type AdminRole,
   type CouponRecord,
   type StorePricingConfig,
@@ -58,6 +60,7 @@ interface StoreConfigContextType {
   signInWithGoogle: () => Promise<void>;
   signInWithEmailPassword: (email: string, password: string) => Promise<void>;
   sendAdminVerificationEmail: () => Promise<void>;
+  verifyAdminEmailWithLink: (linkOrCode: string) => Promise<void>;
   refreshAdminAuthStatus: () => Promise<void>;
   signOutAdmin: () => Promise<void>;
 }
@@ -259,6 +262,60 @@ export const StoreConfigProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
+  const verifyAdminEmailWithLink = async (linkOrCode: string) => {
+    setAuthError(null);
+    const trimmed = linkOrCode.trim();
+    let oobCode: string | null = null;
+    if (trimmed) {
+      try {
+        const parsed = new URL(trimmed);
+        const fromQuery = parsed.searchParams.get('oobCode');
+        if (fromQuery) oobCode = fromQuery.trim();
+      } catch {
+        // Fall back to regex or raw code check
+      }
+      if (!oobCode) {
+        const match = trimmed.match(/[?&]oobCode=([^&\s]+)/);
+        if (match?.[1]) {
+          try {
+            oobCode = decodeURIComponent(match[1]).trim();
+          } catch {
+            oobCode = match[1].trim();
+          }
+        } else if (/^[A-Za-z0-9_-]+$/.test(trimmed) && trimmed.length >= 16) {
+          oobCode = trimmed;
+        }
+      }
+    }
+
+    if (!oobCode) {
+      const errMsg =
+        'Could not find a verification code in that link. Copy the full link from your email (or the failed browser tab) and paste it here.';
+      setAuthError(errMsg);
+      throw new Error(errMsg);
+    }
+
+    try {
+      await applyActionCode(auth, oobCode);
+      const currentUser = auth.currentUser;
+      if (currentUser) {
+        await currentUser.reload();
+        await currentUser.getIdToken(true);
+        await evaluateAdminIdentity(auth.currentUser);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to verify email code.';
+      if (msg.includes('auth/invalid-action-code') || msg.includes('auth/expired-action-code')) {
+        setAuthError(
+          'That verification link has expired or was already used. Click "Send Verification Email" to request a fresh link, then paste it here.'
+        );
+      } else {
+        setAuthError(msg);
+      }
+      throw error;
+    }
+  };
+
   const refreshAdminAuthStatus = async () => {
     setAuthError(null);
     const currentUser = auth.currentUser;
@@ -290,7 +347,9 @@ export const StoreConfigProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (!pricing.featuredCouponCode) return null;
     return (
       activeCoupons.find(
-        c => c.code.toUpperCase() === pricing.featuredCouponCode.toUpperCase() && c.active
+        c =>
+          c.code.toUpperCase() === pricing.featuredCouponCode.toUpperCase() &&
+          isCouponRedeemable(c)
       ) || null
     );
   }, [activeCoupons, pricing.featuredCouponCode]);
@@ -346,6 +405,7 @@ export const StoreConfigProvider: React.FC<{ children: React.ReactNode }> = ({ c
         signInWithGoogle,
         signInWithEmailPassword,
         sendAdminVerificationEmail,
+        verifyAdminEmailWithLink,
         refreshAdminAuthStatus,
         signOutAdmin,
       }}

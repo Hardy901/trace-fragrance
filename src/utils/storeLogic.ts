@@ -56,6 +56,7 @@ export interface CouponRecord {
   active: boolean;
   usageCount: number;
   maxUses: number;
+  lastRedeemedOrder?: string;
   createdBy: string;
   createdAt?: Timestamp | Date | string | null;
   updatedAt?: Timestamp | Date | string | null;
@@ -349,6 +350,31 @@ export function generateOrderNumber(): string {
   return `TRC-${randomDigits}-${suffix}`;
 }
 
+export function isCouponFulfilled(
+  coupon: Pick<CouponRecord, 'usageCount' | 'maxUses'> | null | undefined
+): boolean {
+  if (!coupon) return false;
+  return coupon.maxUses > 0 && coupon.usageCount >= coupon.maxUses;
+}
+
+export function isCouponRedeemable(
+  coupon: Pick<CouponRecord, 'active' | 'usageCount' | 'maxUses'> | null | undefined
+): boolean {
+  if (!coupon) return false;
+  return Boolean(coupon.active) && !isCouponFulfilled(coupon);
+}
+
+export function countCouponUsageFromOrders(orders: OrderRecord[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const order of orders) {
+    if (order.fulfillmentStatus === 'cancelled') continue;
+    const code = normalizeCouponCode(order.couponCode || '');
+    if (!code) continue;
+    counts[code] = (counts[code] || 0) + 1;
+  }
+  return counts;
+}
+
 export function calculateCouponDiscount(
   coupon: CouponRecord | null,
   subtotal: number,
@@ -360,7 +386,7 @@ export function calculateCouponDiscount(
   if (!coupon.active) {
     return { discount: 0, error: `Coupon "${coupon.code}" is currently inactive.` };
   }
-  if (coupon.maxUses > 0 && coupon.usageCount >= coupon.maxUses) {
+  if (isCouponFulfilled(coupon)) {
     return { discount: 0, error: `Coupon "${coupon.code}" has reached its redemption limit.` };
   }
   if (subtotal <= 0) {
@@ -393,10 +419,7 @@ export function computeDiscountedPrice(
   basePrice: number,
   featuredCoupon: CouponRecord | null
 ): number | null {
-  if (!featuredCoupon || !featuredCoupon.active) return null;
-  if (featuredCoupon.maxUses > 0 && featuredCoupon.usageCount >= featuredCoupon.maxUses) {
-    return null;
-  }
+  if (!featuredCoupon || !isCouponRedeemable(featuredCoupon)) return null;
   if (basePrice < featuredCoupon.minOrderAmount) return null;
 
   const { discount } = calculateCouponDiscount(featuredCoupon, basePrice, 1);
